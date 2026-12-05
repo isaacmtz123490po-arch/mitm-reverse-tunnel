@@ -1,87 +1,96 @@
 #!/usr/bin/env python3
-"""Maintain a private reverse SSH tunnel to a local mitmproxy listener.
+"""Run mitmproxy (mitmweb/mitmdump) and expose it through a reverse SSH tunnel.
 
-The remote forwarded port binds to 127.0.0.1 on the SSH server by default,
-so it is not directly reachable from the public Internet.
+Starts mitmproxy with proxy authentication (random password unless given),
+then keeps a reverse SSH tunnel to your own server, reconnecting on failure.
+Requires: Python 3.8+, OpenSSH client, and `pip install mitmproxy`.
 """
-
-import argparse
-import signal
-import subprocess
-import sys
-import time
+import argparse, secrets, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 stopping = False
 
 
-def stop(_signum, _frame):
+def stop(*_):
     global stopping
     stopping = True
 
 
+def terminate(p):
+    if p and p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ssh_target", help="SSH destination, e.g. user@your-server")
-    parser.add_argument("--key", required=True, help="Path to your SSH private key")
-    parser.add_argument("--local-host", default="127.0.0.1", help="Host where mitmproxy listens (default: 127.0.0.1)")
-    parser.add_argument("--local-port", type=int, default=8080, help="Local mitmproxy port (default: 8080)")
-    parser.add_argument("--remote-port", type=int, default=18080, help="Port bound on the SSH server's localhost (default: 18080)")
-    parser.add_argument("--expose", action="store_true", help="Bind the remote port on 0.0.0.0 so your phone can reach it. Requires --auth-enabled")
-    parser.add_argument("--auth-enabled", action="store_true", help="Confirm mitmproxy runs with --proxyauth")
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("ssh_target", help="user@your-server")
+    ap.add_argument("--key", required=True, help="SSH private key path")
+    ap.add_argument("--mode", choices=["mitmweb", "mitmdump", "mitmproxy"], default="mitmweb")
+    ap.add_argument("--local-port", type=int, default=8080, help="mitmproxy listen port")
+    ap.add_argument("--remote-port", type=int, default=18080, help="port opened on the server")
+    ap.add_argument("--user", default="mitm", help="proxy auth username")
+    ap.add_argument("--password", default=None, help="proxy auth password (random if omitted)")
+    ap.add_argument("--expose", action="store_true",
+                    help="bind 0.0.0.0 on the server (needs GatewayPorts clientspecified); "
+                         "otherwise only server localhost")
+    ap.add_argument("--no-mitm", action="store_true", help="don't start mitmproxy; tunnel to one already running")
+    ap.add_argument("--mitm-args", default="", help="extra args for mitmproxy, quoted")
+    a = ap.parse_args()
 
-    if args.expose and not args.auth_enabled:
-        parser.error("--expose needs --auth-enabled: start mitmproxy with --proxyauth user:password first")
-    bind = "0.0.0.0" if args.expose else "127.0.0.1"
-
-    key = Path(args.key).expanduser()
+    key = Path(a.key).expanduser()
     if not key.is_file():
-        parser.error(f"SSH key not found: {key}")
-    if not (1 <= args.local_port <= 65535 and 1 <= args.remote_port <= 65535):
-        parser.error("Ports must be between 1 and 65535")
+        ap.error(f"SSH key not found: {key}")
+    if shutil.which("ssh") is None:
+        sys.exit("OpenSSH client 'ssh' not found.")
 
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
+
+    mitm = None
+    if not a.no_mitm:
+        exe = shutil.which(a.mode)
+        if not exe:
+            sys.exit(f"{a.mode} not found. Install it: pip install mitmproxy")
+        pw = a.password or secrets.token_urlsafe(16)
+        cmd = [exe, "--listen-host", "127.0.0.1", "--listen-port", str(a.local_port),
+               "--proxyauth", f"{a.user}:{pw}"] + a.mitm_args.split()
+        if a.mode == "mitmweb":
+            cmd += ["--no-web-open-browser"]
+        mitm = subprocess.Popen(cmd)
+        time.sleep(2)
+        if mitm.poll() is not None:
+            sys.exit("mitmproxy failed to start (is the port in use?).")
+        print(f"\nProxy auth -> user: {a.user}  password: {pw}\n", flush=True)
+
+    bind = "0.0.0.0" if a.expose else "127.0.0.1"
     delay = 2
-
-    while not stopping:
-        forward = f"{bind}:{args.remote_port}:{args.local_host}:{args.local_port}"
-        cmd = [
-            "ssh", "-N", "-T",
-            "-i", str(key),
-            "-o", "BatchMode=yes",
-            "-o", "ExitOnForwardFailure=yes",
-            "-o", "ServerAliveInterval=30",
-            "-o", "ServerAliveCountMax=3",
-            "-o", "StrictHostKeyChecking=yes",
-            "-R", forward,
-            args.ssh_target,
-        ]
-        print(f"Connecting reverse tunnel: server localhost:{args.remote_port} -> {args.local_host}:{args.local_port}", flush=True)
-        try:
-            proc = subprocess.Popen(cmd)
-            while proc.poll() is None and not stopping:
+    try:
+        while not stopping:
+            if mitm and mitm.poll() is not None:
+                print("mitmproxy exited.", file=sys.stderr)
+                break
+            ssh = subprocess.Popen([
+                "ssh", "-N", "-T", "-i", str(key),
+                "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
+                "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
+                "-R", f"{bind}:{a.remote_port}:127.0.0.1:{a.local_port}", a.ssh_target])
+            print(f"Tunnel up: {a.ssh_target} {bind}:{a.remote_port} -> localhost:{a.local_port}", flush=True)
+            started = time.time()
+            while ssh.poll() is None and not stopping and not (mitm and mitm.poll() is not None):
                 time.sleep(0.5)
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-        except FileNotFoundError:
-            print("Error: OpenSSH client 'ssh' was not found.", file=sys.stderr)
-            return 2
-        except OSError as exc:
-            print(f"SSH launch error: {exc}", file=sys.stderr)
-
-        if not stopping:
-            print(f"Tunnel ended; reconnecting in {delay}s.", flush=True)
+            terminate(ssh)
+            if stopping or (mitm and mitm.poll() is not None):
+                break
+            delay = 2 if time.time() - started > 60 else min(delay * 2, 60)
+            print(f"Tunnel dropped; retrying in {delay}s.", flush=True)
             time.sleep(delay)
-            delay = min(delay * 2, 60)
-
-    return 0
+    finally:
+        terminate(mitm)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
