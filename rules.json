@@ -4,14 +4,8 @@
       "domain": "*",
       "on": "request",
       "action": "set",
-      "header": "X-Test",
-      "value": "hola"
-    },
-    {
-      "domain": "*",
-      "on": "response",
-      "action": "remove",
-      "header": "Content-Security-Policy"
+      "header": "X-Proxy-Processed",
+      "value": "true"
     }
   ]
 }
