@@ -5,7 +5,7 @@ Starts mitmproxy with proxy authentication (random password unless given),
 then keeps a reverse SSH tunnel to your own server, reconnecting on failure.
 Requires: Python 3.8+, OpenSSH client, and `pip install mitmproxy`.
 """
-import argparse, secrets, shutil, signal, subprocess, sys, time
+import argparse, os, secrets, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 stopping = False
@@ -38,6 +38,7 @@ def main():
                     help="bind 0.0.0.0 on the server (needs GatewayPorts clientspecified); "
                          "otherwise only server localhost")
     ap.add_argument("--no-mitm", action="store_true", help="don't start mitmproxy; tunnel to one already running")
+    ap.add_argument("--rules", default=None, help="header rules JSON (default: rules.json next to this script)")
     ap.add_argument("--mitm-args", default="", help="extra args for mitmproxy, quoted")
     a = ap.parse_args()
 
@@ -58,6 +59,11 @@ def main():
         pw = a.password or secrets.token_urlsafe(16)
         cmd = [exe, "--listen-host", "127.0.0.1", "--listen-port", str(a.local_port),
                "--proxyauth", f"{a.user}:{pw}"] + a.mitm_args.split()
+        here = Path(__file__).resolve().parent
+        rules = Path(a.rules).expanduser().resolve() if a.rules else here / "rules.json"
+        if (here / "header_rules.py").is_file():
+            cmd += ["-s", str(here / "header_rules.py")]
+            os.environ["HEADER_RULES"] = str(rules)
         if a.mode == "mitmweb":
             cmd += ["--no-web-open-browser"]
         mitm = subprocess.Popen(cmd)
