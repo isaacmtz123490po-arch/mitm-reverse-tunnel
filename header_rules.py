@@ -3,7 +3,7 @@
 Rules come from the JSON file in env HEADER_RULES (default: rules.json next to this file).
 Each rule: {"domain": "example.com", "on": "request"|"response",
             "action": "set"|"remove", "header": "X-Name", "value": "..."}
-A rule applies to the domain and its subdomains. Rules without a domain are ignored.
+A rule applies to the domain and its subdomains; domain \"*\" applies to all traffic. Rules without a domain are ignored.
 """
 import json, os
 from pathlib import Path
@@ -12,7 +12,7 @@ from mitmproxy import http
 PATH = Path(os.environ.get("HEADER_RULES", Path(__file__).with_name("rules.json")))
 
 
-def load():
+def load_rules():
     try:
         data = json.loads(PATH.read_text())
     except (OSError, ValueError):
@@ -22,6 +22,8 @@ def load():
 
 def matches(host, domain):
     host, domain = host.lower(), domain.lower().lstrip(".")
+    if domain == "*":
+        return True
     return host == domain or host.endswith("." + domain)
 
 
@@ -37,10 +39,10 @@ def apply(rules, msg, host, stage):
 
 class HeaderRules:
     def request(self, flow: http.HTTPFlow):
-        apply(load(), flow.request, flow.request.pretty_host, "request")
+        apply(load_rules(), flow.request, flow.request.pretty_host, "request")
 
     def response(self, flow: http.HTTPFlow):
-        apply(load(), flow.response, flow.request.pretty_host, "response")
+        apply(load_rules(), flow.response, flow.request.pretty_host, "response")
 
 
 addons = [HeaderRules()]
