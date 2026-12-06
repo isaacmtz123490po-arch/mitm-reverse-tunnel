@@ -1,0 +1,14 @@
+# Linux client: copy to ~/.config/systemd/user/mitm-tunnel.service, edit paths, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now mitm-tunnel
+#   loginctl enable-linger $USER   # keep running after logout
+[Unit]
+Description=mitmproxy reverse SSH tunnel
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/mitm-reverse-tunnel/mitm_reverse_tunnel.py tunnel@SERVER_IP --key %h/.ssh/mitm_tunnel --expose --user mitm --password CHANGE_ME_LONG
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
