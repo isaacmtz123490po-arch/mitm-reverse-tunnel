@@ -1,6 +1,17 @@
 {
   "rules": [
-    {"domain": "example.com", "on": "request", "action": "set", "header": "X-Test", "value": "hola"},
-    {"domain": "example.com", "on": "response", "action": "remove", "header": "Content-Security-Policy"}
+    {
+      "domain": "*",
+      "on": "request",
+      "action": "set",
+      "header": "X-Test",
+      "value": "hola"
+    },
+    {
+      "domain": "*",
+      "on": "response",
+      "action": "remove",
+      "header": "Content-Security-Policy"
+    }
   ]
 }
